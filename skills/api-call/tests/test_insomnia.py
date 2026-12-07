@@ -628,6 +628,161 @@ class ClientCertificates(Case):
                 self.assertEqual(r.record["client_cert"], shown)
 
 
+# Text as Insomnia 13.5 and later store a secret: a prefix, then ciphertext. This one is no real ciphertext.
+ENCRYPTED = "enc:insomnia:v1:RkFLRS1jaXBoZXJ0ZXh0LTdmM2E5YzJl"
+PASSPHRASE = "FAKE-pass-5d1e8a3c"
+
+
+def make_pfx(case, name="client.pfx", passphrase=PASSPHRASE):
+    """A self-signed certificate with its key, written as a PFX file that passphrase opens; none for an empty one."""
+    path = case.tmp / name
+    case.functions(r"""
+        $rsa = [Security.Cryptography.RSA]::Create(2048)
+        $req = [Security.Cryptography.X509Certificates.CertificateRequest]::new('CN=api-call test', $rsa,
+            [Security.Cryptography.HashAlgorithmName]::SHA256, [Security.Cryptography.RSASignaturePadding]::Pkcs1)
+        $c = $req.CreateSelfSigned([DateTimeOffset]::Now.AddDays(-1), [DateTimeOffset]::Now.AddDays(1))
+        [IO.File]::WriteAllBytes($env:PFX, $c.Export([Security.Cryptography.X509Certificates.X509ContentType]::Pfx, [string]$env:PASS))
+        '{}'
+    """, env={"PFX": str(path), "PASS": passphrase})
+    return path
+
+
+class EncryptedStorage(Case):
+    """Insomnia 13.5 and later store a folder's API key or bearer token, and a client certificate's file and
+    passphrase, encrypted. The source decrypts nothing. It stops before anything is sent and names the option that
+    gives it the same thing another way; with the option given, the call goes on as it did before."""
+
+    CERT = [{"host": "127.0.0.1:1", "pfx": ENCRYPTED, "passphrase": ENCRYPTED}]
+
+    def assertStopped(self, result, *words):
+        """The call stopped before anything was sent, saying each of words, and showing none of the encrypted text."""
+        self.assertEqual(result.code, 1, result)
+        self.assertNotIn(SENT, result.stderr, result)
+        for w in words:
+            self.assertIn(w, result.stderr, result)
+        for text in (result.stdout, result.stderr, result.files):
+            self.assertNotIn(ENCRYPTED, text)
+
+    def note(self, text):
+        path = self.tmp / "phrase.txt"
+        path.write_text(text, encoding="utf-8")
+        return path
+
+    def test_an_encrypted_api_key_stops_the_call_and_names_the_options(self):
+        self.data({"baseUrl": OFFLINE, "apiKey": "FAKE-key-4b8d2e61"}, [folder("API", apikey(ENCRYPTED, ENCRYPTED))])
+        self.assertStopped(self.call("/x"), "stores the API key on folder 'API' encrypted", "--auth-name", "--auth-var")
+        self.assertStopped(self.call("/x", "--auth-name", "X-Api-Key"), "--auth-var")
+        self.assertStopped(self.call("/x", "--auth-var", "apiKey"), "--auth-name")
+
+    def test_an_encrypted_api_key_is_named_and_read_from_the_variable_given(self):
+        base = {"baseUrl": OFFLINE, "apiKey": "FAKE-key-4b8d2e61"}
+        both = ("--auth-name", "X-Api-Key", "--auth-var", "apiKey")
+        for label, auth, options in (("its name and its value", apikey(ENCRYPTED, ENCRYPTED), both),
+                                     ("only its value", apikey("X-Api-Key", ENCRYPTED), both[2:]),
+                                     ("only its name", apikey(ENCRYPTED), both[:2])):
+            with self.subTest(label):
+                self.data(base, [folder("API", auth)])
+                self.assertReachedSend(self.call("/x", *options))
+
+    def test_auth_var_names_a_variable_that_is_there_and_holds_a_value(self):
+        self.data({"baseUrl": OFFLINE, "empty": ""}, [folder("API", apikey("X-Api-Key", ENCRYPTED))])
+        self.assertStopped(self.call("/x", "--auth-var", "missing"),
+                           "--auth-var names 'missing', which is not a variable in environment 'Env'")
+        self.assertStopped(self.call("/x", "--auth-var", "empty"), "the API key on folder 'API' resolves to an empty value")
+
+    def test_an_encrypted_bearer_token_is_read_from_the_variable_given(self):
+        self.data({"baseUrl": OFFLINE, "token": "FAKE-tok-7f3a9c2e"}, [folder("API", bearer(ENCRYPTED))])
+        self.assertStopped(self.call("/x"), "stores the bearer token on folder 'API' encrypted", "--auth-var")
+        self.assertReachedSend(self.call("/x", "--auth-var", "token"))
+
+    def test_auth_stored_as_plain_text_is_used_as_stored(self):
+        # The options stand in only for what is encrypted. Here they name a variable that is not there, and are not read.
+        self.data({"baseUrl": OFFLINE, "apiKey": "FAKE-key-4b8d2e61"}, [folder("API", apikey("X-Api-Key"))])
+        self.assertReachedSend(self.call("/x", "--auth-name", "X-Other", "--auth-var", "missing"))
+
+    def test_any_other_encrypted_value_stops_the_call(self):
+        cases = {"a folder header": ({"baseUrl": OFFLINE}, [folder("API", {"type": "none"}, headers=[("X-Tenant", ENCRYPTED)])], ("--folder", "API")),
+                 "a variable the token uses": ({"baseUrl": OFFLINE, "token": ENCRYPTED}, [folder("API", bearer())], ()),
+                 "the base URL": ({"baseUrl": ENCRYPTED}, [], ())}
+        for label, (base, folders, options) in cases.items():
+            with self.subTest(label):
+                self.data(base, folders)
+                self.assertStopped(self.call("/x", *options), "stored encrypted by Insomnia")
+
+    @needs_network
+    def test_an_encrypted_api_key_read_from_a_variable_is_sent_and_masked(self):
+        self.data({"baseUrl": ECHO, "apiKey": "FAKE-key-4b8d2e61"}, [folder("API", apikey(ENCRYPTED, ENCRYPTED))])
+        options = ("--auth-name", "X-Api-Key", "--auth-var", "apiKey")
+        r = self.call("/status/200", *options, expect=200, network=True)
+        self.assertEqual(r.code, 0, r)
+        self.assertEqual(r.record["auth"], "API key in header X-Api-Key")
+        self.assertEqual(r.record["request_headers"]["X-Api-Key"], "********")
+        self.assertRefused(self.call("/headers", *options, expect=200, network=True), "FAKE-key-4b8d2e61")
+
+    def test_an_encrypted_certificate_stops_the_call_and_names_the_options(self):
+        self.data({"baseUrl": OFFLINE}, [], certs=self.CERT)
+        self.assertStopped(self.call("/x"), "stores the client certificate for 127.0.0.1 encrypted", "--cert-file", "--cert-pass-file")
+
+    def test_an_encrypted_certificate_is_opened_with_the_passphrase_a_text_file_holds(self):
+        pfx = make_pfx(self)
+        self.data({"baseUrl": OFFLINE}, [], certs=self.CERT)
+        notes = {"alone": PASSPHRASE,
+                 "alone, with a line break": PASSPHRASE + "\r\n",
+                 "after a label": "Certificate passphrase: " + PASSPHRASE,
+                 "after an equals sign": "passphrase=" + PASSPHRASE,
+                 "a word in a sentence": "The phrase is " + PASSPHRASE + " until it is next changed.",
+                 "quoted": 'phrase "' + PASSPHRASE + '"',
+                 "on a later line": "Client certificate for the test API\n\nphrase: " + PASSPHRASE + "\n"}
+        for label, text in notes.items():
+            with self.subTest(label):
+                r = self.call("/x", "--cert-file", str(pfx), "--cert-pass-file", str(self.note(text)))
+                self.assertReachedSend(r)
+                for out in (r.stdout, r.stderr, r.files):
+                    self.assertNotIn(PASSPHRASE, out)
+
+    def test_a_passphrase_file_without_the_passphrase_stops_the_call_and_prints_none_of_it(self):
+        pfx = make_pfx(self)
+        self.data({"baseUrl": OFFLINE}, [], certs=self.CERT)
+        r = self.call("/x", "--cert-file", str(pfx), "--cert-pass-file", str(self.note("phrase: FAKE-pass-00000000\nnor this one\n")))
+        self.assertStopped(r, "nothing in 'phrase.txt' opens 'client.pfx'")
+        self.assertNotIn("FAKE-pass-00000000", r.stderr)
+        self.assertStopped(self.call("/x", "--cert-file", str(pfx)), "needs a passphrase", "--cert-pass-file")
+
+    def test_a_certificate_with_no_passphrase_needs_no_passphrase_file(self):
+        pfx = make_pfx(self, passphrase="")
+        self.data({"baseUrl": OFFLINE}, [], certs=self.CERT)
+        self.assertReachedSend(self.call("/x", "--cert-file", str(pfx)))
+
+    def test_a_file_that_is_missing_or_too_long_or_not_a_pfx_is_named(self):
+        pfx = make_pfx(self)
+        self.data({"baseUrl": OFFLINE}, [], certs=self.CERT)
+        self.assertStopped(self.call("/x", "--cert-file", str(self.tmp / "none.pfx")), "there is no certificate file at")
+        pem = self.tmp / "client.pem"
+        pem.write_text("not a certificate", encoding="utf-8")
+        self.assertStopped(self.call("/x", "--cert-file", str(pem)), "--cert-file takes a .pfx or .p12 file")
+        self.assertStopped(self.call("/x", "--cert-file", str(pfx), "--cert-pass-file", str(self.tmp / "none.txt")),
+                           "there is no passphrase file at")
+        self.assertStopped(self.call("/x", "--cert-file", str(pfx), "--cert-pass-file", str(self.note("word " * 400))),
+                           "holds more than 1024 characters")
+
+    def test_a_certificate_stored_as_plain_text_is_used_as_stored(self):
+        # --cert-file stands in only for an encrypted one. Here it names a file that is not there, and is not read.
+        pfx = make_pfx(self)
+        self.data({"baseUrl": OFFLINE}, [], certs=[{"host": "127.0.0.1:1", "pfx": str(pfx), "passphrase": PASSPHRASE}])
+        self.assertReachedSend(self.call("/x", "--cert-file", str(self.tmp / "none.pfx")))
+
+    @needs_network
+    def test_an_encrypted_certificate_opened_from_a_file_is_presented(self):
+        pfx = make_pfx(self)
+        host = ECHO.split("//")[1]
+        self.data({"baseUrl": ECHO}, [], certs=[{"host": host, "pfx": ENCRYPTED, "passphrase": ENCRYPTED}])
+        r = self.call("/status/200", "--cert-file", str(pfx), "--cert-pass-file", str(self.note("phrase: " + PASSPHRASE)),
+                      expect=200, network=True)
+        self.assertEqual(r.code, 0, r)
+        self.assertEqual(r.record["client_cert"], "client.pfx")
+        self.assertNotIn(PASSPHRASE, r.files)
+
+
 class NestedVariables(Case):
     """Round 2, attacks 02, 03, 04, 20 and 24 (D1): a variable whose value holds a template is a secret, resolved, and
     so is every value substituted into it, at any depth and from any layer."""

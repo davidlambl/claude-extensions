@@ -13,6 +13,13 @@ count, and so is a folder named with -Folder. When none has the name, the error 
 letter case, else only in letter case or in characters it shows as escapes, else the closest: three at most. It never
 chooses one.
 
+Insomnia 13.5 and later store a folder's API key and bearer token, and a client certificate's file and passphrase,
+encrypted, as text that starts with enc:insomnia:. This script decrypts none of it. Where one of those is encrypted it
+takes the same thing from its caller: -AuthName for the API key's name, -AuthVar for the variable that holds the key's
+value or the bearer token, -CertFile for the certificate (a .pfx or .p12 file) and -CertPassFile for a text file that
+holds its passphrase. Without them it stops before anything is sent and names the one to pass. One that Insomnia
+stores as plain text is used as stored, whatever the caller passes. Any other value stored encrypted stops the call.
+
 Secrets stay in this process. A secret is a value in a credential position: the API key's value (in a header, a query
 parameter or a cookie), the bearer token, a header value the folder templates (save for the standard headers that
 never carry a credential, such as Accept or Content-Type: see $plainHeaders), a password in the base URL's userinfo
@@ -43,7 +50,11 @@ param(
     [string]$Folder,
     [string]$BaseUrlVar = 'baseUrl',
     [string]$InsomniaDir,
-    [int]$TimeoutSec = 60
+    [int]$TimeoutSec = 60,
+    [string]$AuthName,
+    [string]$AuthVar,
+    [string]$CertFile,
+    [string]$CertPassFile
 )
 $ErrorActionPreference = 'Stop'
 $secrets = [Collections.Generic.List[string]]::new()
@@ -263,6 +274,17 @@ function Format-Value($v) {
     return [string]$v
 }
 
+# Insomnia 13.5 and later store some values encrypted: a folder's API key and bearer token, a client certificate's
+# file and passphrase. Such a value is text that starts with this prefix. Nothing here decrypts one. The caller gives
+# the API key, the token and the certificate another way (see the parameters); any other stops the call, so that
+# ciphertext is never sent in a value's place.
+function Test-Encrypted([string]$text) { return $text.StartsWith('enc:insomnia:', [StringComparison]::Ordinal) }
+
+function Get-EncryptedError([string]$holder) {
+    if ($holder) { return "variable '$holder' in '$Environment' is stored encrypted by Insomnia, so it cannot be read here" }
+    return "a value in '$Environment' or '$Collection' is stored encrypted by Insomnia, so it cannot be read here"
+}
+
 # {{ name }}, {{ _.name }} and {{ _['name'] }} only; Nunjucks tags such as {% response %} are not supported.
 $templateRx = '\{\{\s*(?:_\.([A-Za-z0-9_\-]+)|_\[\s*[''"]([^''"]+)[''"]\s*\]|([A-Za-z0-9_\-]+))\s*\}\}'
 # Variable names are case-sensitive, as in Insomnia: apiKey and APIKEY are two variables.
@@ -307,6 +329,7 @@ function Get-Variable([string]$name, [string]$holder, [int]$depth) {
 # value, which may be a secret, so an error names the holder instead.
 function Resolve-Template([string]$text, [string]$holder, [int]$depth) {
     if ($depth -gt 5) { throw (Get-NestingError $holder) }
+    if (Test-Encrypted $text) { throw (Get-EncryptedError $holder) }
     $parts = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
     $subs = [Collections.Generic.List[object]]::new()
     $value = [Text.StringBuilder]::new()
@@ -338,6 +361,16 @@ function Resolve-Template([string]$text, [string]$holder, [int]$depth) {
 # A secret's resolved value, with it and every part substituted into it registered as secrets.
 function Resolve-Secret([string]$text) {
     $r = Resolve-Template $text
+    $secrets.Add($r.Value)
+    $secrets.AddRange($r.Parts)
+    return $r.Value
+}
+
+# The resolved value of the variable the caller names with $option, with it and every part substituted into it
+# registered as secrets. It stands in for an API key's value or a bearer token that Insomnia stores encrypted.
+function Resolve-SecretVariable([string]$name, [string]$option) {
+    if (-not $vars.ContainsKey($name)) { throw "$option names '$name', which is not a variable in environment '$Environment'" }
+    $r = Get-Variable $name $name 0
     $secrets.Add($r.Value)
     $secrets.AddRange($r.Parts)
     return $r.Value
@@ -693,8 +726,17 @@ if ($folderDoc -and (Test-Auth $folderDoc)) {
     $a = $folderDoc['authentication']
     switch ($a['type']) {
         'apikey' {
-            $k = (Resolve-Template ([string]$a['key'])).Value
-            $v = Resolve-Secret ([string]$a['value'])
+            # A name or a value that Insomnia stores encrypted comes from the caller: -AuthName, and the variable
+            # -AuthVar names. One it stores as plain text is used as stored.
+            $storedKey = [string]$a['key']; $storedValue = [string]$a['value']
+            $missing = @()
+            if ((Test-Encrypted $storedKey) -and -not $AuthName) { $missing += "--auth-name (the key's name)" }
+            if ((Test-Encrypted $storedValue) -and -not $AuthVar) { $missing += '--auth-var (the variable that holds its value)' }
+            if ($missing.Count -gt 0) {
+                throw "Insomnia stores the API key on folder '$folderName' encrypted, so it cannot be read here: pass $($missing -join ' and ')"
+            }
+            $k = if (Test-Encrypted $storedKey) { $AuthName } else { (Resolve-Template $storedKey).Value }
+            $v = if (Test-Encrypted $storedValue) { Resolve-SecretVariable $AuthVar '--auth-var' } else { Resolve-Secret $storedValue }
             if (-not $v) { throw (Get-EmptyCredentialError 'API key') }
             switch ([string]$a['addTo']) {
                 'queryParams' { $queryKey = $k; $queryValue = $v; $authText = "API key in query parameter $k" }
@@ -704,7 +746,11 @@ if ($folderDoc -and (Test-Auth $folderDoc)) {
             }
         }
         'bearer' {
-            $t = Resolve-Secret ([string]$a['token'])
+            $storedToken = [string]$a['token']
+            if ((Test-Encrypted $storedToken) -and -not $AuthVar) {
+                throw "Insomnia stores the bearer token on folder '$folderName' encrypted, so it cannot be read here: pass --auth-var (the variable that holds the token)"
+            }
+            $t = if (Test-Encrypted $storedToken) { Resolve-SecretVariable $AuthVar '--auth-var' } else { Resolve-Secret $storedToken }
             if (-not $t) { throw (Get-EmptyCredentialError 'bearer token') }
             $p = if ($a['prefix']) { (Resolve-Template ([string]$a['prefix'])).Value } else { 'Bearer' }
             $headers['Authorization'] = "$p $t"; $shownHeaders['Authorization'] = "$p ********"; $authText = 'bearer token'
@@ -792,6 +838,50 @@ function Test-HostMatch([string]$pattern, [Uri]$u) {
     if (-not [int]::TryParse($portPart, [ref]$want) -or $want -le 0) { $want = 443 }
     return $u.Port -eq $want
 }
+# A .pfx or .p12 file opened with the passphrase a text file holds, for a certificate whose file and passphrase
+# Insomnia stores encrypted. The passphrase may stand alone in the text file or among other words, as in a note. The
+# file is tried with no passphrase, then with the whole text, each line, what follows a : or an = on a line, and each
+# word, each also without the quotes or punctuation around it. The first that opens it is used, and registered as a
+# secret. None is printed. The text file holds 1024 characters at most, so that few are tried.
+function Open-CertificateFile([string]$file, [string]$passFile) {
+    if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { throw "there is no certificate file at '$file'" }
+    if ($file -notmatch '\.(pfx|p12)$') { throw '--cert-file takes a .pfx or .p12 file' }
+    $fileName = [IO.Path]::GetFileName($file)
+    $candidates = [Collections.Generic.List[string]]::new()
+    $candidates.Add('')
+    if ($passFile) {
+        if (-not (Test-Path -LiteralPath $passFile -PathType Leaf)) { throw "there is no passphrase file at '$passFile'" }
+        $passName = [IO.Path]::GetFileName($passFile)
+        $text = [IO.File]::ReadAllText($passFile)
+        if ($text.Length -gt 1024) { throw "the passphrase file '$passName' holds more than 1024 characters" }
+        $forms = [Collections.Generic.List[string]]::new()
+        $forms.Add($text)
+        foreach ($line in ($text -split "`r?`n")) {
+            $forms.Add($line)
+            foreach ($separator in [char]':', [char]'=') {
+                $first = $line.IndexOf($separator)
+                if ($first -ge 0) { $forms.Add($line.Substring($first + 1)); $forms.Add($line.Substring($line.LastIndexOf($separator) + 1)) }
+            }
+            $forms.AddRange([string[]]($line -split '\s+'))
+        }
+        foreach ($form in $forms) {
+            foreach ($candidate in @($form.Trim(), $form.Trim().Trim('"', "'", '.', ',', ';', '(', ')', '[', ']'))) {
+                if ($candidate -and -not $candidates.Contains($candidate)) { $candidates.Add($candidate) }
+            }
+        }
+    }
+    foreach ($candidate in $candidates) {
+        $opened = $null
+        try { $opened = [Security.Cryptography.X509Certificates.X509Certificate2]::new($file, $candidate) } catch { $opened = $null }
+        if ($opened) {
+            if ($candidate) { $secrets.Add($candidate) }
+            return $opened
+        }
+    }
+    if (-not $passFile) { throw "the certificate file '$fileName' needs a passphrase: pass --cert-pass-file (a text file that holds it)" }
+    throw "nothing in '$passName' opens '$fileName'"
+}
+
 $certDocs = @((Read-InsomniaDb 'insomnia.ClientCertificate.db').Values | Where-Object {
         $_['parentId'] -eq $collectionId -and -not $_['disabled'] -and $_['host'] -and (Test-HostMatch ([string]$_['host']) $uri) })
 if ($certDocs.Count -gt 1) {
@@ -801,16 +891,28 @@ if ($certDocs.Count -gt 1) {
 $cert = $null; $certName = $null
 if ($certDocs.Count -eq 1) {
     $c = $certDocs[0]
-    $pass = [string]$c['passphrase']
-    if ($pass) { $secrets.Add($pass) }
-    $pfx = if ($c['pfx']) { [string]$c['pfx'] } elseif ([string]$c['cert'] -match '\.(pfx|p12)$') { [string]$c['cert'] } else { $null }
-    if ($pfx) {
-        $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($pfx, $pass)
-        $certName = [IO.Path]::GetFileName($pfx)
-    } elseif ($c['cert'] -and $c['key']) {
-        $cert = if ($pass) { [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromEncryptedPemFile([string]$c['cert'], $pass, [string]$c['key']) }
-        else { [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile([string]$c['cert'], [string]$c['key']) }
-        $certName = [IO.Path]::GetFileName([string]$c['cert'])
+    if (@('pfx', 'cert', 'key', 'passphrase' | Where-Object { Test-Encrypted ([string]$c[$_]) }).Count -gt 0) {
+        # Insomnia holds a certificate for this host, with its file or its passphrase stored encrypted. The caller's
+        # stands in for it: -CertFile, opened with the passphrase -CertPassFile holds. The host is named only when
+        # it cannot be part of a credential that did not parse (see $credentialsInUrl).
+        if (-not $CertFile) {
+            $hostShown = if ($credentialsInUrl) { "the base URL's host" } else { $uri.Host }
+            throw "Insomnia stores the client certificate for $hostShown encrypted, so it cannot be read here: pass --cert-file (the certificate, a .pfx or .p12 file) and, if it has a passphrase, --cert-pass-file (a text file that holds it)"
+        }
+        $cert = Open-CertificateFile $CertFile $CertPassFile
+        $certName = [IO.Path]::GetFileName($CertFile)
+    } else {
+        $pass = [string]$c['passphrase']
+        if ($pass) { $secrets.Add($pass) }
+        $pfx = if ($c['pfx']) { [string]$c['pfx'] } elseif ([string]$c['cert'] -match '\.(pfx|p12)$') { [string]$c['cert'] } else { $null }
+        if ($pfx) {
+            $cert = [Security.Cryptography.X509Certificates.X509Certificate2]::new($pfx, $pass)
+            $certName = [IO.Path]::GetFileName($pfx)
+        } elseif ($c['cert'] -and $c['key']) {
+            $cert = if ($pass) { [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromEncryptedPemFile([string]$c['cert'], $pass, [string]$c['key']) }
+            else { [Security.Cryptography.X509Certificates.X509Certificate2]::CreateFromPemFile([string]$c['cert'], [string]$c['key']) }
+            $certName = [IO.Path]::GetFileName([string]$c['cert'])
+        }
     }
 }
 

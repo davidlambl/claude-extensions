@@ -270,6 +270,14 @@ class CallPy(unittest.TestCase):
         self.assertIn("only GET", proc.stderr)
         self.assertEqual(self.source_calls(), [])
 
+    def test_the_options_for_encrypted_insomnia_values_are_refused_for_postman(self):
+        for option in ("--auth-name", "--auth-var", "--cert-file", "--cert-pass-file"):
+            with self.subTest(option):
+                proc = self.call(RECORD, option, "x")
+                self.assertEqual(proc.returncode, 1)
+                self.assertIn("are for --via insomnia", proc.stderr)
+                self.assertEqual(self.source_calls(), [])
+
 
 @unittest.skipUnless(os.environ.get("API_CALL_E2E"), "needs the network: set API_CALL_E2E=1 to call postman-echo.com")
 class CallPyOverTheNetwork(unittest.TestCase):

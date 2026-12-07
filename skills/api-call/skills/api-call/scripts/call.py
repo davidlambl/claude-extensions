@@ -13,6 +13,11 @@ Options:
   --folder NAME        the collection's top-level folder that carries the auth, when it has more than one
   --base-url-var NAME  the variable holding the base URL (default baseUrl)
   --timeout SECONDS    how long to wait for the response (default 60)
+  Insomnia only, in place of what Insomnia 13.5 and later store encrypted:
+  --auth-name NAME        the API key's name
+  --auth-var VARIABLE     the variable that holds the API key's value, or the bearer token
+  --cert-file FILE        the client certificate, a .pfx or .p12 file
+  --cert-pass-file FILE   a text file that holds the certificate's passphrase
   Postman only:
   --vars FILE.json     values laid over the environment, for secrets kept out of the export
   --cert PEM --key PEM a client certificate; API_CALL_KEY_PASSPHRASE unlocks the key
@@ -55,6 +60,10 @@ p.add_argument("--timeout", type=int, default=60)
 p.add_argument("--vars")
 p.add_argument("--cert")
 p.add_argument("--key")
+p.add_argument("--auth-name")
+p.add_argument("--auth-var")
+p.add_argument("--cert-file")
+p.add_argument("--cert-pass-file")
 p.add_argument("method")
 p.add_argument("path")
 args = p.parse_args()
@@ -76,6 +85,8 @@ if args.path.startswith("//"):
     args.path = "/" + args.path.lstrip("/")
 if args.via == "insomnia" and (args.vars or args.cert or args.key):
     sys.exit("--vars, --cert and --key are for --via postman")
+if args.via == "postman" and (args.auth_name or args.auth_var or args.cert_file or args.cert_pass_file):
+    sys.exit("--auth-name, --auth-var, --cert-file and --cert-pass-file are for --via insomnia")
 if bool(args.cert) != bool(args.key):
     sys.exit("--cert and --key go together")
 
@@ -90,6 +101,10 @@ def source_argv():
                 "-BaseUrlVar", args.base_url_var, "-TimeoutSec", str(args.timeout)]
         if args.folder:
             argv += ["-Folder", args.folder]
+        for name, value in (("-AuthName", args.auth_name), ("-AuthVar", args.auth_var),
+                            ("-CertFile", args.cert_file), ("-CertPassFile", args.cert_pass_file)):
+            if value:
+                argv += [name, value]
         return argv
     argv = [sys.executable, str(HERE / "sources" / "postman.py"), "--env", args.env, "--collection", args.collection,
             "--path", args.path, "--base-url-var", args.base_url_var, "--timeout", str(args.timeout)]

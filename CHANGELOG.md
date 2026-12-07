@@ -34,6 +34,15 @@ To take a new version: `claude plugin marketplace update davidlambl`, then `clau
 
 Replaces api-shots, which was published briefly at 0.1.0 and 0.1.1 and did the same job for Insomnia only, with Azure DevOps posting built in. The posting half is now [ado-evidence](skills/ado-evidence/).
 
+### 0.2.11 — 2026-12-07
+
+- Insomnia 13.5 and later store a folder's API key and bearer token, and a client certificate's file and passphrase, encrypted, as text that starts with `enc:insomnia:`. The Insomnia source took that text for the value. A call to a host with a certificate stopped with an error about a file name. A key whose name was encrypted stopped as an invalid header name, and a key whose value alone was encrypted was sent as the encrypted text.
+- The source decrypts none of it. Where one of those is encrypted, the call stops before anything is sent, and the message names what to pass in its place: `--auth-name`, the API key's name; `--auth-var`, the variable that holds the key's value or the bearer token; `--cert-file`, the certificate, a `.pfx` or `.p12` file; and `--cert-pass-file`, a text file that holds its passphrase. With those given the call goes on as before, and the record shows the key as `********` and the certificate by file name. An environment's variables are still stored as plain text, which is why `--auth-var` names one.
+- The passphrase may stand alone in its file or among other words, as in a note. The source tries the certificate with no passphrase, then with the whole text, each line, what follows a `:` or an `=` on a line, and each word, each also without the quotes or punctuation around it. It uses the first that opens the certificate and registers it as a secret. Nothing from the file is printed, and the file holds 1024 characters at most.
+- A value Insomnia stores as plain text is used as stored, whatever the options say, so one command line works before and after Insomnia encrypts a collection. Any other value stored encrypted, such as a folder header or a variable, stops the call, so encrypted text is never sent in a value's place.
+- The four options are for `--via insomnia`; `call.py` refuses them with `--via postman`.
+- SKILL.md tells the session to ask the user for the name, the variable and the two files, and never to open the passphrase file itself.
+
 ### 0.2.10 — 2026-10-14
 
 - SKILL.md says that a GET is no proof that a call changes nothing. Some endpoints write on one, such as a duplicate check that registers an identifier it has not seen, answering 200 the first time. Before running a step, the session reads the step, its notes included, and what is known about the endpoint for anything it creates, registers or changes.
