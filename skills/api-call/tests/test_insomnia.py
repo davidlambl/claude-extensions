@@ -994,14 +994,15 @@ class BaseUrl(Case):
 
     @needs_network
     def test_r3_a_templated_user_is_shown_and_echoed_freely(self):
-        # httpbin answers 200 only when the basic auth arrives, and echoes the user. pw123 is under six characters,
-        # so that the path, which must name it, is not refused.
+        # httpbin answers 200 only when the basic auth arrives, and echoes the user, among fields it has added to
+        # over time. pw123 is under six characters, so that the path, which must name it, is not refused.
         self.data({"baseUrl": "https://{{ user }}:{{ pw }}@httpbin.org", "user": "amyuser1", "pw": "pw123"}, [])
         r = self.call("/basic-auth/amyuser1/pw123", expect=200, network=True)
         self.assertEqual(r.code, 0, r)
         self.assertEqual(r.record["auth"], "basic auth from the base URL as amyuser1")
         self.assertEqual(r.record["url"], "https://amyuser1:********@httpbin.org/basic-auth/amyuser1/pw123")
-        self.assertEqual(json.loads(r.record["body"]), {"authenticated": True, "user": "amyuser1"})
+        body = json.loads(r.record["body"])
+        self.assertEqual((body.get("authenticated"), body.get("user")), (True, "amyuser1"))
 
     @needs_network
     def test_r3_a_password_holding_an_unencoded_at_is_sent(self):
@@ -1010,7 +1011,8 @@ class BaseUrl(Case):
         r = self.call("/basic-auth/amy/p@ss1", expect=200, network=True)
         self.assertEqual(r.code, 0, r)
         self.assertEqual(r.record["url"], "https://amy:********@httpbin.org/basic-auth/amy/p@ss1")
-        self.assertEqual(json.loads(r.record["body"]), {"authenticated": True, "user": "amy"})
+        body = json.loads(r.record["body"])
+        self.assertEqual((body.get("authenticated"), body.get("user")), (True, "amy"))
 
     def test_r3_an_empty_user_reaches_the_send(self):
         self.data({"baseUrl": "https://:hunter2pass@127.0.0.1:1"}, [])

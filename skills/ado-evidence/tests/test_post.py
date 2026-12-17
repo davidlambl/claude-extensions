@@ -1081,10 +1081,11 @@ class OverTheNetwork(unittest.TestCase):
         return post, post.Client(PAT, opener)
 
     def test_docs_3_a_redirect_from_httpbin_is_not_followed_and_the_token_never_reaches_the_second_host(self):
-        # postman-echo.com/headers echoes the headers it gets, so a followed redirect would come back as a 200
-        # carrying the token. It must come back as httpbin's 302 instead, with no request to postman-echo.com.
+        # httpbin.org redirects only to a short list of hosts, its own www name among them. www.httpbin.org/headers
+        # echoes the headers it gets, so a followed redirect would come back as a 200 carrying the token. It must
+        # come back as httpbin.org's 302 instead, with no request to www.httpbin.org.
         post, client = self.client("httpbin.org")
-        url = "https://httpbin.org/redirect-to?" + urllib.parse.urlencode({"url": "https://postman-echo.com/headers", "status_code": 302})
+        url = "https://httpbin.org/redirect-to?" + urllib.parse.urlencode({"url": "https://www.httpbin.org/headers", "status_code": 302})
 
         def attempt():
             self.seen.requests.clear()
@@ -1098,7 +1099,8 @@ class OverTheNetwork(unittest.TestCase):
 
         problem = twice_if_the_network_failed(attempt)
         self.assertIn("HTTP 302", problem)
-        self.assertIn("postman-echo.com", problem)
+        # The request's own URL names the second host in its query, so look where the message says where the redirect led.
+        self.assertIn("a redirect to www.httpbin.org", problem)
         self.assertIn("not followed", problem)
         self.assertNotIn(PAT, problem)
         self.assertNotIn(BASIC, problem)
