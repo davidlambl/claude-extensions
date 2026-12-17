@@ -111,11 +111,20 @@ function estimated(exact: SessionContextBreakdown): SessionContextBreakdown {
 
 const SURFACES = ['terminal', 'desktop'] as const
 
+/** The band above the prompt as the engine raises it: open, and free of a survey unless said. */
 function band(bodyColumns = 80, hasSurvey = false) {
   return {
     plugin: 'context-bar',
     component: 'AbovePrompt',
-    props: { hasSurvey, isWorking: false, maxRows: 12, bodyColumns, scroll: { offset: 0, bodyRows: 11 }, view: {} },
+    props: {
+      hasSurvey,
+      isCollapsed: false,
+      isWorking: false,
+      maxRows: 12,
+      bodyColumns,
+      scroll: { offset: 0, bodyRows: 11 },
+      view: {},
+    },
     viewport: { columns: bodyColumns + 5, rows: 40 },
   } as const
 }
