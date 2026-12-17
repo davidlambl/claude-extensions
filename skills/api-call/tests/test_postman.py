@@ -1265,10 +1265,11 @@ class EndToEnd(unittest.TestCase):
         self.assertNotIn(self.FAKE, json.dumps(record))
 
     def test_checks_4_e2e_a_redirect_is_recorded_with_its_location_and_not_followed(self):
-        # Followed, the key would reach postman-echo.com, which echoes it, and the call would be refused.
-        proc, record, text = self.call("/redirect-to?url=https%3A%2F%2Fpostman-echo.com%2Fheaders", host="https://httpbin.org", expect=302)
+        # httpbin.org redirects only to a short list of hosts, its own www name among them. Followed, the key would
+        # reach www.httpbin.org, which echoes it, and the call would be refused.
+        proc, record, text = self.call("/redirect-to?url=https%3A%2F%2Fwww.httpbin.org%2Fheaders", host="https://httpbin.org", expect=302)
         self.assertEqual(proc.returncode, 0, text)
-        self.assertEqual((record["status"], record["verdict"], record["response_headers"]["Location"]), (302, "PASS", "https://postman-echo.com/headers"))
+        self.assertEqual((record["status"], record["verdict"], record["response_headers"]["Location"]), (302, "PASS", "https://www.httpbin.org/headers"))
 
     def test_secrets_2_e2e_an_echo_trimmed_in_transit_is_refused(self):
         proc, record, text = self.call("/headers", key=self.FAKE + " ")
@@ -1365,7 +1366,9 @@ class EndToEnd(unittest.TestCase):
             self.assertEqual(record["url"], "https://httpbin.org/get")
         # An absolute redirect echoes the host lower-cased; the base path, from a variable, is the record's own "status".
         record = self.call("/absolute-redirect/1", host="https://{{host}}", auth=None, env_values=(("host", "HttpBin.Org"),), expect=302)[1]
-        self.assertEqual((record["url"], record["response_headers"]["Location"]), ("https://HttpBin.Org/absolute-redirect/1", "http://httpbin.org/get"))
+        self.assertEqual(record["url"], "https://HttpBin.Org/absolute-redirect/1")
+        # httpbin has answered with http and with https here; the host it echoes, lower-cased, is what is under test.
+        self.assertRegex(record["response_headers"]["Location"], r"^https?://httpbin\.org/get$")
         record = self.call("/200", host="https://httpbin.org/{{section}}", auth=None, env_values=(("section", "status"),), expect=200)[1]
         self.assertEqual((record["url"], record["status"], record["verdict"]), ("https://httpbin.org/status/200", 200, "PASS"))
 
