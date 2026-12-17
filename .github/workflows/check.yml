@@ -5,6 +5,11 @@ on:
     branches: [main]
   pull_request:
   workflow_dispatch:
+  # Mondays at 11:17 UTC, with nothing pushed. Every run installs the newest Claude Code and calls public echo
+  # services, and both change without a commit here. A weekly run finds that on its own day; without one it
+  # shows up on the next push, which then takes the blame.
+  schedule:
+    - cron: "17 11 * * 1"
 
 permissions:
   contents: read
@@ -31,16 +36,22 @@ jobs:
           curl -fsSL https://claude.ai/install.sh | bash
           echo "$HOME/.local/bin" >> "$GITHUB_PATH"
 
+      # The checks below wait on this step and not on each other, so a check that fails never hides the ones
+      # after it, while a broken setup still ends the run before every check fails for want of a tool.
       - name: Versions
+        id: versions
         run: |
           claude --version
           python3 --version
           pwsh --version
           node --version
+          # Onto the run's summary page: when a run fails with nothing pushed, what it ran on is the first question.
+          echo "Ran on Claude Code $(claude --version | cut -d' ' -f1), $(python3 --version) and $(pwsh --version)." >> "$GITHUB_STEP_SUMMARY"
 
       # Every step below takes its plugins from marketplace.json or from the folders on disk; there is no
       # second list to fall out of step. This one fails if the two disagree.
       - name: Every plugin folder is listed in the marketplace, and every listed plugin exists
+        id: plugins
         run: |
           python3 - <<'PY'
           import json, os, sys
@@ -56,21 +67,29 @@ jobs:
           PY
 
       - name: Validate the marketplace
+        if: ${{ !cancelled() && steps.versions.outcome == 'success' }}
         run: claude plugin validate . --strict
 
+      # The list comes from the step that wrote it, so this one waits on that. Every plugin is validated before
+      # the step fails: stopping at the first would hide whatever is wrong with the rest.
       - name: Validate every listed plugin
+        if: ${{ !cancelled() && steps.plugins.outcome == 'success' }}
         run: |
+          status=0
           while IFS= read -r plugin <&3; do
             echo "::group::$plugin"
-            claude plugin validate "$plugin" --strict
+            claude plugin validate "$plugin" --strict || { echo "::error::claude plugin validate $plugin --strict failed"; status=1; }
             echo "::endgroup::"
           done 3< "$RUNNER_TEMP/plugins"
+          exit $status
 
       # The tests import only some scripts, so every script is parsed here, the rest included.
       - name: Parse every Python script
+        if: ${{ !cancelled() && steps.versions.outcome == 'success' }}
         run: git ls-files -z '*.py' | xargs -0 --no-run-if-empty python3 -m py_compile
 
       - name: Parse every PowerShell script
+        if: ${{ !cancelled() && steps.versions.outcome == 'success' }}
         run: |
           pwsh -NoProfile -NonInteractive -Command '
             $ErrorActionPreference = "Stop"
@@ -89,6 +108,7 @@ jobs:
       # Every tests/ folder of a mod or a skill runs, by what it holds: *.test.ts under claude plugin test,
       # test*.py under unittest. A tests/ folder holding neither fails, rather than being skipped.
       - name: Tests
+        if: ${{ !cancelled() && steps.versions.outcome == 'success' }}
         run: |
           shopt -s nullglob
           status=0
@@ -115,6 +135,7 @@ jobs:
 
       # Running the evals bills a model, so it stays out of CI; checking that they would load costs nothing.
       - name: Lint the eval suites
+        if: ${{ !cancelled() && steps.versions.outcome == 'success' }}
         run: |
           python3 tools/evals-lint.py
           python3 tools/evals-lint.py --self-test

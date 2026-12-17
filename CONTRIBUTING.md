@@ -63,7 +63,7 @@ Claude Code keeps each install on its cached copy until the `version` in `plugin
 
 ## Checks
 
-[`.github/workflows/check.yml`](.github/workflows/check.yml) runs on every push to `main`, on every pull request, and when started by hand from the Actions tab. A push to another branch runs nothing until it has a pull request. It runs:
+[`.github/workflows/check.yml`](.github/workflows/check.yml) runs on every push to `main`, on every pull request, every Monday morning, and when started by hand from the Actions tab. A push to another branch runs nothing until it has a pull request. It runs:
 
 - strict validation of the marketplace and of every plugin it lists;
 - a parse of every Python script and every PowerShell script in the repository, including the ones no test imports;
@@ -71,6 +71,10 @@ Claude Code keeps each install on its cached copy until the `version` in `plugin
 - `tools/evals-lint.py`, which checks that every eval suite would load, without running it.
 
 The plugins come from `marketplace.json` and the test folders from what is on disk, so there is no second list to keep in step. A step fails the build if a folder holding a `.claude-plugin/plugin.json` is not listed in the marketplace, or a listed plugin has no such folder, and a `tests/` folder holding nothing the workflow knows how to run fails rather than being skipped. Nothing signs in: `claude plugin validate` only reads files, `claude plugin test` needs no session, sign-in or network, and the network tests send fake secrets to public echo services such as postman-echo.com and httpbin.org.
+
+Every check runs even when an earlier one has failed, and every plugin is validated before that step fails, so one run reports everything that is wrong. Only a broken setup, such as a failed install of Claude Code, ends the run early.
+
+Two things the checks depend on live outside this repository: each run installs the newest Claude Code, and the network tests call public services. Both change without a commit here. In late 2026 a new build began type-checking a mod's tests, and httpbin.org changed three of its answers; the build went red on the next push, a month later, which had nothing to do with either. The Monday run is there to find such a change on its own day. When it fails with nothing pushed, read the run's summary for the builds it ran on before reading the code. GitHub switches a schedule off after 60 days without activity in a public repository, and it can be switched back on from the Actions tab.
 
 Run the same things locally before you push:
 
